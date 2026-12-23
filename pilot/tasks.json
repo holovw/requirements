@@ -1,0 +1,20 @@
+[
+  {
+    "id": "inspect-US-201",
+    "operation": "inspect-ticket",
+    "inputs": ["ado.csv"],
+    "dependsOn": []
+  },
+  {
+    "id": "inspect-P-01",
+    "operation": "inspect-code",
+    "inputs": ["observations.json"],
+    "dependsOn": []
+  },
+  {
+    "id": "compare-US-201",
+    "operation": "compare",
+    "inputs": [],
+    "dependsOn": ["inspect-US-201", "inspect-P-01"]
+  }
+]

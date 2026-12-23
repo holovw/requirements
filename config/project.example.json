@@ -1,0 +1,11 @@
+{
+  "profile": "local",
+  "releaseField": null,
+  "targetRelease": null,
+  "adoUrlTemplate": null,
+  "csvDelimiter": ",",
+  "repositories": {
+    "frontend": null,
+    "backend": null
+  }
+}

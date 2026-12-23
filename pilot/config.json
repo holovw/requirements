@@ -1,0 +1,7 @@
+{
+  "profile": "pilot",
+  "releaseField": "Product Release",
+  "targetRelease": "1.0",
+  "adoUrlTemplate": "https://example.invalid/workitems/{id}",
+  "csvDelimiter": ","
+}

@@ -1,0 +1,60 @@
+{
+  "pages": {
+    "/history": "export default function History() {\n  return <main>\n    <GridComponent id=\"imports\" title=\"History\" dataSource={api.get(\"/imports\")} empty=\"No data\" noMatches=\"No matches\" error=\"Load failed\">\n      <ColumnDirective field=\"count\" headerText=\"Count\" format={v => v === null ? \"unknown\" : v === \"\" ? \"blank\" : String(v)} />\n    </GridComponent>\n    <a href=\"/details\">Details</a>\n  </main>\n}",
+    "/details": "export default function Details({count}) {\n  return <main>{count === null ? \"unknown\" : count === \"\" ? \"blank\" : String(count)}\n    <a href=\"/history\">Back</a>\n  </main>\n}"
+  },
+  "observations": {
+    "History": "History displays No data for an empty response, No matches after filtering and Load failed on error.",
+    "Count": "The formatter preserves zero and distinguishes null from an empty string.",
+    "/details": "The details page renders zero as 0, null as unknown and an empty string as blank.",
+    "Details": "The Details link opens /details.",
+    "Back": "The Back link returns to /history."
+  },
+  "tickets": [
+    {
+      "id": "401",
+      "title": "Import count in history and details",
+      "quote": "Show 0 as 0, null as unknown and an empty string as blank.",
+      "targets": [
+        "Count",
+        "/details"
+      ],
+      "shared": {
+        "kind": "concept",
+        "name": "Count display"
+      }
+    },
+    {
+      "id": "402",
+      "title": "History messages",
+      "quote": "Distinguish empty data, no matches and load failure.",
+      "targets": [
+        "History"
+      ],
+      "gap": "Is retry available after a failed load?"
+    },
+    {
+      "id": "403",
+      "title": "Review details",
+      "quote": "Allow navigation from history to details and back.",
+      "targets": [
+        "Details",
+        "Back"
+      ],
+      "shared": {
+        "kind": "workflow",
+        "name": "Review import"
+      }
+    },
+    {
+      "id": "404",
+      "title": "History and details help",
+      "quote": "Provide contextual help.",
+      "targets": [
+        "History",
+        "Back"
+      ],
+      "ambiguous": true
+    }
+  ]
+}

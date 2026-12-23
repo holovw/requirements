@@ -1,0 +1,10 @@
+﻿ID,Work Item Type,Title,Parent,Product Release,State,Description,Acceptance Criteria,Reason
+100,Epic,Data management,,,Active,Manage datasets.,,
+110,Feature,Import,100,,Active,Upload data to the workspace.,,
+201,User Story,Import CSV,110,1.0,Active,<p>Import a CSV file.</p>,"<ol><li>Accept CSV files up to 10 MB.</li>
+<li>After a successful upload, refresh import history.</li></ol>",
+301,Task,Validate CSV upload,201,,Done,<p>Accept CSV files up to 10 MB.</p>,,
+302,Bug,Upload rejected,201,1.0,Active,Actual: upload fails for a 12 MB CSV. Expected by reporter: accept up to 15 MB.,,
+202,User Story,Session timeout,,,New,Session expires after 30 minutes of inactivity.,,
+203,User Story,Import XLSX,110,2.0,New,Support XLSX uploads.,,
+204,User Story,Advanced mode,,,New,"<p>See attachment.</p><img src=""missing.png"">",,

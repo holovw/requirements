@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Preserve the BOM and mixed record/field line endings.
+/pilot/ado.csv -text

@@ -1,0 +1,33 @@
+# Development
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# Local settings and credentials
+.env
+.env.*
+*.local.*
+/config/*
+!/config/project.example.json
+.npmrc
+
+# Raw exports, private source excerpts and pipeline outputs
+/input/
+/data/
+/work/
+/state/
+/decisions/
+/reports/
+/docs/
+/logs/
+/snapshots/
+/exports/
+*.csv
+*.xlsx
+*.zip
+!/pilot/ado.csv

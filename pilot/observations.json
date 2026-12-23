@@ -1,0 +1,14 @@
+{
+  "synthetic": true,
+  "revision": "demo-v1",
+  "page": {"id":"P-01","title":"Import","route":"/import"},
+  "elements":[
+    {"id":"E-01","title":"CSV file picker","pageId":"P-01"},
+    {"id":"E-02","title":"Import history","pageId":"P-01"}
+  ],
+  "observations":[
+    {"id":"O-1","elementId":"E-01","behavior":"The upload handler accepts CSV files up to 20 MB.","endpoint":"POST /imports","source":"demo/ImportController.cs#Upload"},
+    {"id":"O-2","elementId":"E-01","behavior":"Files with zero bytes are rejected.","source":"demo/ImportController.cs#Upload"},
+    {"id":"O-3","elementId":"E-02","behavior":"After a successful upload the history is refreshed.","endpoint":"GET /imports","source":"demo/History.tsx#useHistory"}
+  ]
+}
