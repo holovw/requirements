@@ -19,7 +19,7 @@ const usage = [
   "discover PROFILE | code-index PROFILE | product-map PROFILE | page PROFILE PAGE_ID",
   "extend PROFILE TASK_ID <PAGE_ID|TICKET_ID|frontend/path|backend/path>",
   "node-trace PROFILE NODE_ID | decide PROFILE DECISION_ID | decisions PROFILE",
-  "trace PROFILE TICKET_ID | context PROFILE STORY_ID | submit PROFILE TASK_ID | retry PROFILE TASK_ID",
+  "trace PROFILE TICKET_ID | context PROFILE STORY_ID | submit PROFILE TASK_ID [--continue] | retry PROFILE TASK_ID",
 ].join("\n");
 
 async function run([command, profile, ...args]: string[]) {
@@ -32,6 +32,8 @@ async function run([command, profile, ...args]: string[]) {
   }
   const action = z.enum(["start", "continue", "build", "audit", "check-config", "import", "ado-preflight", "ado-diagnostics", "ado-audit", "context", "discover", "code-index", "product-map", "page", ...commands]).safeParse(command);
   const parsed = profileSchema.safeParse(profile);
+  const advance = command === "submit" && args.at(-1) === "--continue";
+  if (advance) args.pop();
   const summary = args.at(-1) === "--summary" && commands.some(c => c === command);
   if (summary) args.pop();
   const needsId = command === "node-trace" || command === "decide" || command === "git-lookup" || command === "git-attach" || command === "trace" || command === "submit" || command === "retry" || command === "context" || command === "page";
@@ -92,8 +94,23 @@ async function run([command, profile, ...args]: string[]) {
   } else if (action.data === "ado-audit" || action.data === "context") {
     console.log(JSON.stringify(readArtifact(root, config.profile, args[0]), null, 2));
   } else {
+    if (advance && (summary || !existsSync("state/" + config.profile + "/run.json") ||
+        config.profile === "local" && existsSync("config/tasks.local.json"))) {
+      throw new Error("Use submit PROFILE TASK_ID --continue only in an automatic run without --summary");
+    }
     const output = execute(root, config.profile, action.data, args[0], args[1], config);
-    if (summary && "tasks" in output) {
+    if (advance && "id" in output && "status" in output) {
+      const { id, status } = output;
+      const submitted = { id, status, ...("restoredQuotes" in output && { restoredQuotes: output.restoredQuotes }) };
+      try {
+        const next = await advanceRun(root, config, "continue");
+        console.log(JSON.stringify({ submitted, ...next }));
+      } catch (error) {
+        // Submission is already durable. Never count an advance failure as a rejected draft.
+        console.error(JSON.stringify({ submitted, action: "blocked", error: runError(error), retry: "continue " + config.profile }));
+        process.exitCode = 1;
+      }
+    } else if (summary && "tasks" in output) {
       const { tasks, ...progress } = output;
       const byStatus = Object.fromEntries([...Map.groupBy(tasks, t => t.status)].map(([key, list]) => [key, list.length]));
       const errors = tasks.filter(t => t.error);
@@ -102,6 +119,12 @@ async function run([command, profile, ...args]: string[]) {
       console.log(JSON.stringify(output, null, 2));
     }
   }
+}
+
+function runError(error: unknown) {
+  if (!(error instanceof Error)) return "Pipeline failed";
+  if (error instanceof SyntaxError || error instanceof z.ZodError) return "Invalid JSON or snapshot data";
+  return "path" in error ? "Cannot read or write an ADO source or snapshot file" : error.message;
 }
 
 try {
@@ -115,9 +138,7 @@ try {
       ? "Copy config/project.example.json to config/project.local.json first."
       : "Missing pilot/config.json.");
   } else if (["import", "ado-preflight", "start", "continue"].includes(process.argv[2]!) && error instanceof Error) {
-    const message = error instanceof SyntaxError || error instanceof z.ZodError ? "Invalid JSON or snapshot data"
-      : "path" in error ? "Cannot read or write an ADO source or snapshot file" : error.message;
-    console.error(JSON.stringify({ status: "blocked", error: message }));
+    console.error(JSON.stringify({ status: "blocked", error: runError(error) }));
   } else if (error instanceof SyntaxError) {
     console.error("Invalid JSON in configuration, manifest or queue.");
   } else if (error instanceof z.ZodError) {

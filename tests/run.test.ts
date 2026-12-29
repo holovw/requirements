@@ -225,7 +225,10 @@ test("bundle CLI isolates drafts, resumes unfinished groups and refreshes one in
   writeJson(join(root, first.output), wrong);
   assert.throws(() => submit(first), /Unsupported claim quote/);
   for (const task of [third, first, fifth, second, fourth]) writeJson(join(root, task.output), draft(task));
-  assert.equal(submit(third).status, "completed");
+  const partial = cli("submit", "local", third.taskId, "--continue");
+  assert.equal(partial.submitted.status, "completed");
+  assert.equal(partial.action, "resume");
+  assert.equal(partial.packet.taskId, first.taskId);
   assert.equal(submit(first).status, "completed");
   const resume = cli("continue", "local", "--fresh-session");
   assert.equal(resume.action, "resume-bundle");
@@ -243,4 +246,71 @@ test("bundle CLI isolates drafts, resumes unfinished groups and refreshes one in
     assert.deepEqual(after.find(find), before.find(find));
   }
   assert.notEqual(after.find((r: typeof first) => r.id === first.taskId).inputVersion, first.inputVersion);
+});
+
+test("submit --continue reports all quote errors, restores source slices and respects session limits", t => {
+  const { root, cli, read, input } = setup(t, 2, 40000);
+  const csv = join(input, "data.csv");
+  writeFileSync(join(root, csv), read(csv).replace(",Item,", ",Server‑side,").replace("xxx", "Use “CSV”"));
+  const task = cli("start", "local").packet;
+  const draft = { taskId: task.taskId, inputVersion: task.inputVersion, summary: "Review",
+    references: [task.inputs[0].ref], questions: [], assessments: [{
+      ticketId: "1", relevance: "functional", quality: "partial", reason: "Title", scopeNote: "Unknown",
+      claims: [{ id: "C-1-mode", fragmentId: "1/Description", quote: "Use XML", statement: "Use CSV",
+        kind: "requirement", conditions: [], exceptions: [] }],
+      gaps: [], evidence: [{ field: "Title", quote: "Client-side" }],
+    }] };
+  const submit = () => cli("submit", "local", task.taskId, "--continue");
+  writeJson(join(root, task.output), draft);
+  assert.throws(submit, /assessments\[0\]\.claims\[0\]\.quote.*\nassessments\[0\]\.evidence\[0\]\.quote/);
+  assert.deepEqual(cli("continue").packet, task);
+  const assessment = draft.assessments[0]!;
+  assessment.evidence[0]!.quote = "Server-side";
+  assessment.claims[0]!.quote = 'Use "CSV"';
+  writeJson(join(root, task.output), draft);
+  const step = submit();
+  assert.deepEqual(step.submitted, { id: task.taskId, status: "completed", restoredQuotes: 2 });
+  assert.equal(step.action, "new-session");
+  assert.equal(step.reason, "session-limit");
+  assert.equal(submit().submitted.status, "already-completed");
+  const record = JSON.parse(read("state/local/queue.json")).records[0];
+  assert.equal(record.attempts, 1);
+  const result = JSON.parse(read("data/local/results/" + task.taskId + "/" + record.published + ".json"));
+  assert.equal(result.assessments[0].claims[0].quote, "Use “CSV”");
+  assert.equal(result.assessments[0].evidence[0].quote, "Server‑side");
+  assert.deepEqual(JSON.parse(read(task.output)), draft);
+  assert.equal(cli("continue", "local", "--fresh-session").packet.taskId, "inspect-item-2");
+});
+
+test("submit --continue keeps the accepted result if advancement fails", t => {
+  const { root, cli, read, file, draft, csv } = experiment(t);
+  const task = cli("start", "local").packet;
+  writeJson(join(root, task.output), draft({ ...task, references: [task.inputs[0].ref] }));
+  writeFileSync(file, "invalid");
+  assert.throws(() => cli("submit", "local", task.taskId, "--continue"), /"status":"completed".*"action":"blocked".*"retry":"continue local"/);
+  writeFileSync(file, csv);
+  const next = cli("continue", "local");
+  assert.equal(next.progress.completed, 1);
+  assert.notEqual(next.packet.taskId, task.taskId);
+  const before = read("state/local/queue.json");
+  assert.equal(cli("submit", "local", task.taskId, "--continue").packet.taskId, next.packet.taskId);
+  assert.equal(read("state/local/queue.json"), before);
+});
+
+test("combined submit returns the next active packet and refuses a manual queue before publication", t => {
+  const { root, cli, draft, read } = experiment(t);
+  cli("import", "local", "input/ado/initial");
+  cli("plan", "local");
+  const task = cli("next", "local");
+  const submit = () => cli("submit", "local", task.taskId, "--continue");
+  writeJson(join(root, task.output), draft({ ...task, references: [task.inputs[0].ref] }));
+  const before = read("state/local/queue.json");
+  assert.throws(submit, /only in an automatic run/);
+  assert.equal(read("state/local/queue.json"), before);
+  assert.deepEqual(cli("start", "local").packet, task);
+  const next = submit();
+  assert.equal(next.action, "analyze");
+  assert.equal(next.progress.completed, 1);
+  assert.notEqual(next.packet.taskId, task.taskId);
+  assert.deepEqual(cli("continue", "local").packet, next.packet);
 });

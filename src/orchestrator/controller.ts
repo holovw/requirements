@@ -178,12 +178,13 @@ export function execute(root: string, profile: Profile, command: Command, id?: s
         throw new Error("Task is not active or inputs changed. Check status before next.");
       }
       const packet = queue.packet(active);
+      let restoredQuotes = 0;
       let result: Result;
       try {
         result = validateDraft(join(root, packet.output), id, active.inputVersion, [...packet.inputs, ...packet.extra].map(i => i.ref), packet.operation);
         if (result.assessments) {
           const data = JSON.parse(readFileSync(join(root, packet.inputs[0]!.path), "utf8"));
-          validateAssessments(data, result.assessments);
+          restoredQuotes = validateAssessments(data, result.assessments, "draft");
         }
         queue.stabilize(result);
         if (result.rules) validateConsolidation(queue.consolidation.get(id)!, result);
@@ -204,7 +205,7 @@ export function execute(root: string, profile: Profile, command: Command, id?: s
         throw new Error(`${id} (${active.status}): ${active.error}`);
       }
       queue.publish(active, result);
-      return { id, status: active.status, openQuestions: result.questions.length, batch: batch() };
+      return { id, status: active.status, openQuestions: result.questions.length, ...(restoredQuotes && { restoredQuotes }), batch: batch() };
     }
   }
 }

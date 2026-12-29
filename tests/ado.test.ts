@@ -1,3 +1,4 @@
+import { assessments, validateAssessments } from "../src/ado/assessment.ts";
 import { taskFingerprint } from "../src/orchestrator/queue.ts";
 import { hash } from "../src/product/model.ts";
 import { formatFor } from "../src/orchestrator/contracts.ts";
@@ -668,4 +669,23 @@ test("old byte-based assessment survives reordered input only with a matching co
   assert.equal(diagnoseAdo(root, local, [dir]).workload.damaged, 1);
   const damaged = execute(root, "local", "plan");
   assert.ok("tasks" in damaged && damaged.tasks[0]?.outdated);
+});
+
+test("draft typography recovery rejects ambiguity, altered meaning and misplaced sources, audit stays exact", () => {
+  const input = { targetIds: ["1"], tickets: [{ id: "1", type: "Task", title: "A‑B A‐B", fragments: [
+    { field: "Description", id: "1/Description", text: "Server‑side 10–20 −5" },
+  ], release: { basis: "explicit", scope: "target" } }] };
+  const items = assessments.parse([{ ticketId: "1", relevance: "context", quality: "partial", reason: "Review",
+    claims: [], gaps: [], evidence: [{ field: "Description", quote: "Server-side" }, { field: "Title", quote: "A-B" }] }]);
+  assert.throws(() => validateAssessments(input, items, "draft"), /ambiguous typography/);
+  const evidence = items[0]!.evidence;
+  assert.equal(evidence[0]!.quote, "Server-side");
+  for (const quote of ["10-20", "-5", "server-side", "Server-side  10", "Server-side 11", "A-B"]) {
+    evidence[1] = { field: "Description", quote };
+    assert.throws(() => validateAssessments(input, items, "draft"), /Unsupported quote/);
+  }
+  evidence[1] = { field: "Title", quote: "A‑B" };
+  assert.throws(() => validateAssessments(input, items), /Unsupported quote/);
+  assert.equal(validateAssessments(input, items, "draft"), 1);
+  assert.equal(validateAssessments(input, items), 0);
 });
