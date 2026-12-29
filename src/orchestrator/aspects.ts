@@ -12,18 +12,24 @@ type Aspect = keyof typeof labels;
 export const aspectNames = Object.keys(labels) as [Aspect, ...Aspect[]];
 
 export function checksFor(type: string): Aspect[] {
-  switch (type.toLowerCase()) {
+  switch (type.toLowerCase().replace(/[ _-]/g, "")) {
     case "page": case "shell":
       return ["access", "loading", "failure", "recovery"];
     case "table": case "grid": case "gridcomponent":
       return ["loading", "empty", "no-matches", "failure", "recovery"];
     case "column": case "columndirective": case "th":
       return ["value", "zero", "null", "empty-string"];
-    case "button": case "a": case "link":
-      return ["visibility", "enabled", "action"];
+    case "dialog": case "modal": case "form":
+      return ["visibility", "access", "action", "validation", "failure", "recovery"];
+    case "filepicker": case "fileupload": case "upload":
+      return ["visibility", "access", "enabled", "validation", "action", "loading", "failure", "recovery"];
+    case "button": case "a": case "link": case "menu": case "tabs": case "pagination":
+      return ["visibility", "access", "enabled", "action"];
     case "input": case "select": case "textarea":
-      return ["visibility", "enabled", "defaults", "validation"];
+    case "checkbox": case "radio": case "switch": case "datepicker":
+    case "dropdown": case "autocomplete": case "filter":
+      return ["visibility", "access", "enabled", "defaults", "validation", "action"];
     default:
-      return [];
+      return ["visibility", "access"];
   }
 }

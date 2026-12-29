@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { writeJson } from "../src/files.ts";
 import { validateConsolidation, type Bundle } from "../src/orchestrator/consolidation.ts";
+import { checksFor } from "../src/orchestrator/aspects.ts";
 import { schemaFor } from "../src/orchestrator/contracts.ts";
 import { decide, loadDecisions } from "../src/orchestrator/decisions.ts";
 
@@ -120,4 +121,13 @@ test("aspect tags must apply to the affected node, including open questions", ()
   }));
   check(["failure"]);
   assert.throws(() => check(["empty-string"]), /Unexpected aspect/);
+});
+
+test("functional controls get focused checks and unknown controls retain basic checks", () => {
+  assert.deepEqual(checksFor("file picker"), checksFor("FileUpload"));
+  assert.ok(checksFor("file-picker").includes("recovery"));
+  assert.ok(checksFor("DatePicker").includes("defaults"));
+  assert.ok(checksFor("Dialog").includes("validation"));
+  assert.deepEqual(checksFor("unknown"), ["visibility", "access"]);
+  assert.ok(!checksFor("button").includes("empty-string"));
 });

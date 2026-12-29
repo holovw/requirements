@@ -126,7 +126,8 @@ test("pilot CLI maps US-201 with separate Bug evidence and reuses claims across 
     const task = cli("next");
     assert.equal(task.operation, "consolidate");
     const data = read(task.inputs[0].path);
-    const base = { taskId: task.taskId, inputVersion: task.inputVersion, summary: "Review",
+    const base = { taskId: task.taskId, inputVersion: task.inputVersion, summary: data.id === "P-01"
+      ? "Імпорт CSV та оновлення історії після успішного завантаження." : data.nodes[0].title,
       references: [task.inputs[0].ref] };
     const ref = { claimIds: [], observationIds: [], decisionIds: [] };
     if (data.id !== "P-01") {
@@ -196,6 +197,10 @@ test("pilot CLI maps US-201 with separate Bug evidence and reuses claims across 
   const endpoints = doc("requirements-analysis/by-endpoint.md");
   const tickets = doc(byTicket);
   const originalPage = doc(page);
+  assert.match(originalPage, /Імпорт CSV та оновлення історії/);
+  assert.match(originalPage, /Непозначені аспекти\*\* · Видимість, Права доступу/);
+  assert.match(originalPage, /### Data Source & API Integration/);
+  assert.doesNotMatch(originalPage, /Не застосовується/);
   assert.match(originalPage, /After a successful upload, refresh import history/);
   for (const text of ["10 MB", "12 MB", "15 MB", "20 MB", "Незадокументована поведінка", "#ticket-201", "#ticket-301", "#ticket-302"]) {
     assert.ok(originalPage.includes(text), text);

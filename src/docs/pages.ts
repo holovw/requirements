@@ -44,6 +44,7 @@ function ruleText(data: Model, current: Scope, rule: Scope["rules"][number]) {
 export function renderScope(data: Model, s: Scope) {
   const { file, page } = s;
   const lines: string[] = [anchor(s.id)];
+  if (s.result) lines.push(verbatim(s.result.summary));
   const children = Map.groupBy(s.nodes.slice(1), n => n.parentId);
   const ordered: Scope["nodes"] = [s.top];
   const inventory: string[] = [];
@@ -70,7 +71,7 @@ export function renderScope(data: Model, s: Scope) {
       return link(file, file, x.title, x.id) + " → " + (targets.length === 1
         ? link(file, targets[0]!.file, x.href, targets[0]!.id) : plain(x.href) + " (ціль не підтверджена)");
     });
-    lines.push("**Призначення за пов’язаними User Story** " + (stories.join(", ") || "Потребує уточнення"),
+    lines.push("**Пов’язані User Story** " + (stories.join(", ") || "Не встановлено"),
       "**Маршрут** " + plain(page.route), "**Точки входу** " + (incoming.join(", ") || "Не встановлено"),
       "**Переходи** " + (outgoing.join(", ") || "Не встановлено"),
       "**Елементи**", inventory.join("\n") || "Підтверджених елементів немає.");
@@ -81,7 +82,10 @@ export function renderScope(data: Model, s: Scope) {
   lines.push("**Відкриті питання · " + (s.questions.length + upstream.length) + "**",
     [...s.questions.map(q => "- " + link(file, file, q.question, "question-" + q.id)),
       ...upstream.map(q => "- " + link(file, report, q.question, q.id))].join("\n"));
-  if (page) lines.push("> Статичний аналіз не підтверджує виконання у браузері. Непозначені аспекти потребують перевірки повноти опису.");
+  const gapNodes = new Set(s.claims.filter(c => c.gaps.length).map(c => c.nodeId));
+  if (gapNodes.size) lines.push("**Прогалини ADO** · " + ordered.filter(n => gapNodes.has(n.id))
+    .map(n => link(file, file, n.title, n.id)).join(", "));
+  if (page) lines.push("> Статичний аналіз не підтверджує виконання у браузері. Для непозначених аспектів потрібно уточнити, чи вони застосовуються і де описані.");
 
   for (const node of ordered) {
     const id = node.id;
@@ -89,7 +93,7 @@ export function renderScope(data: Model, s: Scope) {
     const rules = s.rules.filter(r => r.nodeId === id);
     const observations = s.observations.filter(o => o.elementId === id);
     const questions = s.questions.filter(q => q.nodeId === id);
-    const checks = checksFor(node.type ?? node.kind);
+    const checks = page ? checksFor(node.type ?? node.kind) : [];
     const shared = new Set<string>();
     const citations = (item: {claimIds: string[]; observationIds: string[]; decisionIds: string[]}) => {
       const sources = item.claimIds.map(key => {
@@ -142,30 +146,29 @@ export function renderScope(data: Model, s: Scope) {
       if (!s.result) lines.push(kinds[c.kind] + " · " + verbatim(c.statement), citations({ claimIds: [c.id], observationIds: [], decisionIds: [] }));
     }
     if (shared.size) lines.push("Пов’язані вузли · " + [...shared].join(", "));
-    lines.push("### Спостереження з коду");
-    if (!observations.length) lines.push("Немає даних зі статичного аналізу.");
+    if (observations.length || page) lines.push("### Спостереження з коду");
+    if (page && !observations.length) lines.push("Немає даних зі статичного аналізу.");
     for (const o of observations) {
       lines.push(anchor("obs-" + o.id), "**" + plain(o.id) + "** · " + verbatim(o.behavior),
         (o.evidence === "static-candidate" ? "Кандидат" : "Статичне спостереження") + " · " + plain(o.source));
     }
-    lines.push("### Data Source & API Integration");
     const usages = observations.filter(o => o.endpoint);
-    if (!usages.length) lines.push("Джерело даних не встановлено.");
+    if (usages.length) lines.push("### Data Source & API Integration");
     for (const o of usages) {
       lines.push(link(file, byEndpoint, o.endpoint!, apiId(o.endpoint!)) + " · " + link(file, file, o.id, "obs-" + o.id) +
         (o.trigger ? " · Виклик — " + plain(o.trigger) : "") + list("Параметри", o.parameters) +
         list("Поля", o.fields) + list("Вплив на інтерфейс", o.effects) + list("Помилки", o.errors));
     }
-    lines.push("### Конфлікти та питання");
     const gaps = new Set(claims.flatMap(c => c.gaps.map(g => ticketLink(file, c.ticketId) + " · " + plain(g))));
-    for (const gap of gaps) lines.push("**Прогалина ADO** · " + gap);
     const candidates = data.candidatesByNode.get(id) ?? [];
+    if (!questions.length && !gaps.size && !candidates.length) continue;
+    lines.push("### Конфлікти та питання");
+    for (const gap of gaps) lines.push("**Прогалина ADO** · " + gap);
     for (const candidate of candidates) {
       const related = upstream.filter(q => q.rule === candidate.claimId);
       lines.push("**Можлива прив’язка** · " + ticketLink(file, candidate.ticketId) + " · " + plain(candidate.claimId) +
         " · " + related.map(q => link(file, report, q.question, q.id)).join(" · "));
     }
-    if (!questions.length && !gaps.size && !candidates.length) lines.push(s.result ? "У консолідації відкритих питань немає." : "Очікує на зіставлення.");
     for (const q of questions) {
       lines.push(anchor("question-" + q.id), "**" + issueKind[q.kind] + "** · " + plain(q.question),
         q.rule === id ? "" : link(file, file, q.rule, "rule-" + q.rule),

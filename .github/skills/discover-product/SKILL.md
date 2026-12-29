@@ -16,3 +16,9 @@ For an existing `observe-page` task, use the exact input packet returned by the 
 3. Build the functional hierarchy. Set each element's title, type, parentId and source. Reuse candidate IDs, prefix new element IDs with the page ID followed by a hyphen. Include meaningful controls missed by static analysis. Cite source lines as `frontend/src/file.tsx:42` or `backend/Controller.cs:12`.
 4. Give each observation an ID, elementId (or page ID), behavior, source and evidence `code-observed`. Include supported API method and path, triggers, parameters, fields, errors and effects. Omit secrets and query strings. Link concepts, workflows and aliases to a node and source in `terms`.
 5. Record material uncertainties in `questions`. Never infer requirements or claim runtime verification. Return to the orchestrator for submission.
+
+## What to look for
+
+Use functional names and types (for example file picker, checkbox, dialog, grid and column). Preserve the visible nesting and order, including shell navigation, header, sidebar and footer where present. Set href for verified internal destinations. Leave reusable component specifications in Storybook.
+
+Describe observable behavior in user terms. Check who can see or use a control, its initial value, validation, trigger, result and effects on other controls. Follow failure, retry and alternative paths as far as the listed files allow. Keep empty data distinct from no matches and failure, and check zero, null and empty strings separately. Cite guards and branches at the affected node. A missing branch alone cannot establish that a case is inapplicable.

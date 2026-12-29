@@ -96,7 +96,9 @@ test("shared concepts, workflow, ambiguous links and grid details survive public
       const bundle: Bundle = data;
       const shared = Boolean(bundle.applications);
       if (shared) assert.equal(bundle.applications![0]!.nodeIds.length, 2);
-      result({ rules: bundle.claims.map(c => {
+      const summary = bundle.nodes[0]!.kind === "workflow" ? "Open details from history and return to history."
+        : shared ? "Count display across history and details." : "Review import counts.";
+      result({ summary, rules: bundle.claims.map(c => {
         const node = bundle.nodes.find(n => n.id === c.nodeId)!;
         const aspects = node.type === "ColumnDirective" ? ["value", "zero", "null", "empty-string"]
           : node.type === "GridComponent" ? ["empty", "no-matches", "failure"] : node.type === "a" ? ["action"] : [];
@@ -121,6 +123,10 @@ test("shared concepts, workflow, ambiguous links and grid details survive public
   const concept = doc("concepts/" + stableId("concept", "Count display"));
   const workflow = doc("workflows/" + stableId("workflow", "Review import"));
   const index = doc("requirements-analysis/by-ticket");
+  assert.match(history, /Review import counts\.[\s\S]*Пов’язані User Story/);
+  assert.ok(history.includes("**Прогалини ADO** · [History](#" + ids.get("History") + ")"));
+  assert.doesNotMatch(details, /Прогалини ADO/);
+  assert.match(workflow, /Open details from history and return to history\./);
   assert.ok(history.includes(ids.get("/details") + ".md#" + ids.get("/details")));
   assert.ok(details.includes(ids.get("/history") + ".md#" + ids.get("/history")));
   assert.match(history, /History\]\(#.*\n  - \[Count\]/);
@@ -141,6 +147,7 @@ test("shared concepts, workflow, ambiguous links and grid details survive public
     assert.ok(!page.includes("#rule-R-404"));
   }
   for (const definition of [concept, workflow]) {
+    assert.doesNotMatch(definition, /Спостереження з коду|Data Source|Непозначені аспекти|Конфлікти та питання/);
     assert.equal(definition.match(/Застосування · /g)?.length, 2);
     assert.doesNotMatch(definition, /Реалізацію не знайдено|Узгоджується зі спостереженням/);
   }
