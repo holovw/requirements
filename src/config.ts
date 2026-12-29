@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { reservedField } from "./ado/fields.ts";
 import { z } from "zod";
 
 export const profileSchema = z.enum(["pilot", "local"]);
@@ -11,7 +12,13 @@ const urlTemplate = z.url({ protocol: /^https?$/ }).refine(
   "ADO URL must include {id}",
 );
 
+const adoFields = z.strictObject({
+  additionalEvidence: z.array(text.refine(name => !reservedField(name) && !/[\r\n\0]/.test(name)))
+    .refine(names => new Set(names).size === names.length),
+}).optional();
+
 const fields = {
+  adoFields,
   releaseField: text,
   targetRelease: text,
   adoUrlTemplate: urlTemplate,
@@ -22,6 +29,7 @@ export const projectSchema = z.discriminatedUnion("profile", [
   z.strictObject({ profile: z.literal("pilot"), ...fields }),
   z.strictObject({
     profile: z.literal("local"),
+    adoFields,
     releaseField: fields.releaseField.nullish(),
     targetRelease: fields.targetRelease.nullish(),
     adoUrlTemplate: fields.adoUrlTemplate.nullish(),
@@ -31,7 +39,10 @@ export const projectSchema = z.discriminatedUnion("profile", [
       backend: text.nullish(),
     }),
   }),
-]);
+]).refine(config => !config.releaseField || (config.releaseField !== "Assumptions" &&
+  !config.adoFields?.additionalEvidence.includes(config.releaseField)), {
+  path: ["releaseField"], message: "Release and additional evidence fields must be distinct",
+});
 
 const configFiles = { pilot: "pilot/config.json", local: "config/project.local.json" };
 

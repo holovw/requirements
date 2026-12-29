@@ -3,14 +3,13 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { importAdo } from "../src/ado/snapshot.ts";
+import { advanceRun } from "../src/orchestrator/run.ts";
 import type { Project } from "../src/config.ts";
 import { verbatim, verifyLinks } from "../src/docs/markdown.ts";
 import { documentation } from "../src/docs/publish.ts";
 import { writeJson } from "../src/files.ts";
 import type { Bundle } from "../src/orchestrator/consolidation.ts";
 import { execute } from "../src/orchestrator/controller.ts";
-import { discover } from "../src/product/discover.ts";
 import { stableId, type Page } from "../src/product/model.ts";
 
 type Fixture = {
@@ -26,29 +25,43 @@ test("shared concepts, workflow, ambiguous links and grid details survive public
   cpSync(".github/skills", join(root, ".github/skills"), { recursive: true });
   const fixture: Fixture = JSON.parse(readFileSync("pilot/stabilization.json", "utf8"));
   const config: Project = { profile: "local", repositories: { frontend: "web" }, csvDelimiter: ",",
-    releaseField: "Release", targetRelease: "1.0" };
+    releaseField: "Release", targetRelease: "1.0", adoFields: { additionalEvidence: ["Display / Rules"] } };
   const put = (path: string, content: string) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   };
   for (const [route, code] of Object.entries(fixture.pages)) put("web/src/app" + route + "/page.tsx", code);
   const file = "input/ado/review.csv";
-  put(file, ["ID,Work Item Type,Title,Release,Description", ...fixture.tickets.map(ticket =>
-    ticket.id + ',User Story,' + ticket.title + ',1.0,"' + ticket.quote.replaceAll('"', '""') + '"')].join("\n"));
-  importAdo(root, config, [file]);
-  await discover(root, config);
+  put(file, ["ID,Work Item Type,Title,Release,Description,Display / Rules", ...fixture.tickets.map(ticket => {
+    const quote = '"' + ticket.quote.replaceAll('"', '""') + '"';
+    return ticket.id + ',User Story,' + ticket.title + ',1.0,' + (ticket.id === "402" ? "," + quote : quote + ",");
+  })].join("\n"));
+
   const run = (cmd: Parameters<typeof execute>[2], id?: string) => execute(root, "local", cmd, id, undefined, config);
   const ids = new Map<string, string>();
   const ticket = (id: string) => fixture.tickets.find(item => item.id === id)!;
   const claim = (id: string) => "C-" + id + "-rule";
   const issue = "Which node should offer help?";
+  const transitions: string[] = [];
+  let completed = false;
   for (let step = 0; step < 20; step++) {
-    const status = run("plan");
-    assert.ok("action" in status);
-    if (status.action === "done") break;
-    if (status.action === "batch") run("batch");
-    const task = run("next");
-    assert.ok("taskId" in task);
+    let output = await advanceRun(root, config, step === 0 ? "start" : "continue");
+    if (output.action === "new-session" && "stage" in output) {
+      transitions.push(output.stage);
+      assert.equal((await advanceRun(root, config, "continue")).action, "new-session");
+      output = await advanceRun(root, config, "continue", { freshSession: true });
+    }
+    if ("audit" in output) {
+      assert.equal(output.action, "completed-with-gaps");
+      assert.equal(output.audit.pending, 0);
+      assert.ok("valid" in output.audit && output.audit.valid);
+      assert.equal(output.reused, false);
+      completed = true;
+      break;
+    }
+    assert.ok("packet" in output);
+    const task = output.packet;
+    if (step === 0) assert.equal(task.operation, "assess-ado");
     const data = JSON.parse(readFileSync(join(root, task.inputs[0]!.path), "utf8"));
     const result = (items: object) => {
       writeJson(join(root, task.output), { taskId: task.taskId, inputVersion: task.inputVersion,
@@ -71,7 +84,7 @@ test("shared concepts, workflow, ambiguous links and grid details survive public
       const { id, title, quote, gap } = ticket(data.targetIds[0]);
       result({ assessments: [{ ticketId: id, relevance: "functional", quality: gap ? "partial" : "sufficient",
         gaps: gap ? [gap] : [], reason: title, evidence: [{ field: "Title", quote: title }],
-        claims: [{ id: claim(id), fragmentId: id + "/Description", kind: "requirement",
+        claims: [{ id: claim(id), fragmentId: id + (id === "402" ? "/Display%20%2F%20Rules" : "/Description"), kind: "requirement",
           quote, statement: quote, conditions: [], exceptions: [] }] }] });
     } else if (task.operation === "map-requirements") {
       const { id, targets, shared, ambiguous } = ticket(data.claims[0].ticketId);
@@ -93,6 +106,10 @@ test("shared concepts, workflow, ambiguous links and grid details survive public
       }) });
     }
   }
+  assert.ok(completed);
+  assert.deepEqual(transitions, ["observe-page", "map-requirements", "consolidate"]);
+  const repeat = await advanceRun(root, config, "start", { inputs: [file] });
+  assert.ok("audit" in repeat && repeat.reused && repeat.progress.remaining === 0);
   const build = documentation(root, config, "build");
   assert.equal(build.pending, 0);
   assert.equal(build.pages, 2);
@@ -110,6 +127,8 @@ test("shared concepts, workflow, ambiguous links and grid details survive public
   for (const label of ["Нуль", "null", "Порожній рядок", "Немає даних", "Немає збігів", "Помилка завантаження"]) {
     assert.ok(history.includes(label + " · [R-"), label);
   }
+  assert.ok(history.includes("Display / Rules"));
+  assert.ok(history.includes(ticket("402").quote));
   assert.ok(history.includes(ticket("402").gap!));
   assert.ok(!details.includes(ticket("402").gap!));
   assert.ok(history.includes("Непозначені аспекти** · Завантаження, Відновлення"));
@@ -126,9 +145,23 @@ test("shared concepts, workflow, ambiguous links and grid details survive public
     assert.doesNotMatch(definition, /Реалізацію не знайдено|Узгоджується зі спостереженням/);
   }
   assert.equal("valid" in documentation(root, config, "audit"), true);
-  assert.ok("reused" in build && !build.reused);
+  assert.ok("reused" in build && build.reused);
+  assert.throws(() => documentation(root, { ...config, adoFields: { additionalEvidence: [] } }, "audit"), /Repeat import/);
   const again = documentation(root, config, "build");
   assert.ok("reused" in again && again.reused);
+
+  // A code-only update must reopen observation without reissuing ADO or publishing a preview.
+  const before = run("trace", "402");
+  put("web/src/app/history/page.tsx", fixture.pages["/history"]!.replace("No data", "No records"));
+  const changed = await advanceRun(root, config, "continue");
+  assert.ok("stage" in changed && changed.stage === "observe-page" && changed.action === "new-session");
+  const code = await advanceRun(root, config, "continue", { freshSession: true });
+  assert.ok("packet" in code && code.packet.operation === "observe-page");
+  assert.equal(code.preflight, undefined);
+  const after = run("trace", "402");
+  assert.ok("claims" in before && "claims" in after);
+  assert.deepEqual(after.claims.map(c => c.quote), before.claims.map(c => c.quote));
+  assert.equal(doc("pages/" + ids.get("/history")), history);
 });
 
 test("verbatim evidence preserves whitespace and keeps markup inert", () => {

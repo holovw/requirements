@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Project } from "../config.ts";
+import { additionalEvidence } from "../ado/fields.ts";
 import { analyzeExport } from "../ado/snapshot.ts";
 import { validateAssessments } from "../ado/assessment.ts";
 import { currentProduct, observationTasks, readProduct } from "../product/discover.ts";
@@ -58,7 +59,10 @@ export function sources(root: string, config: Project) {
   }
   const dir = join(root, queue.snapshot);
   const { capturedAt, snapshotId, ...identity } = json(dir, "manifest.json");
-  if (!queue.snapshot.endsWith("/" + snapshotId) || hash(JSON.stringify(identity)) !== snapshotId ||
+  const legacy = identity.format === 3;
+  const evidence = additionalEvidence(config);
+  if ((legacy ? evidence.length !== 1 : identity.format !== 4 || !isDeepStrictEqual(identity.additionalEvidence, evidence)) ||
+      !queue.snapshot.endsWith("/" + snapshotId) || hash(JSON.stringify(identity)) !== snapshotId ||
       identity.profile !== profile || identity.targetRelease !== (config.targetRelease ?? null) ||
       identity.releaseField !== (config.releaseField ?? null) || identity.csvDelimiter !== config.csvDelimiter) {
     throw new Error("ADO configuration or manifest changed. Repeat import.");
@@ -69,7 +73,10 @@ export function sources(root: string, config: Project) {
     if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new Error("Damaged CSV snapshot");
     return { file, bytes };
   });
-  const { audit, tasks, tickets, issues } = analyzeExport(files, config, snapshotId);
+  const { audit, tasks, tickets, issues, columns } = analyzeExport(files, config, snapshotId, legacy);
+  if (legacy && columns.some(c => c.field === "Assumptions" && c.filled)) {
+    throw new Error("Repeat import to include Assumptions in ADO evidence.");
+  }
   if (!isDeepStrictEqual(json(dir, "audit.json"), audit) || !isDeepStrictEqual(json(dir, "tasks.json"), tasks)) {
     throw new Error("Inconsistent ADO audit or task list");
   }
@@ -78,11 +85,13 @@ export function sources(root: string, config: Project) {
       throw new Error("Damaged source for ticket " + t.id);
     }
   }
+  const assessed = new Set<string>();
   const owners = Map.groupBy(audit.tickets, t => t.taskId);
   for (const result of queue.results.values()) {
     if (result.assessments) {
       const targetIds = owners.get(result.taskId)?.map(t => t.id);
       if (!targetIds) throw new Error("Invalid assessment owner " + result.taskId);
+      for (const id of targetIds) assessed.add(id);
       validateAssessments({ targetIds, tickets: targetIds.map(id => tickets.get(id)) }, result.assessments);
     }
     if (result.mappings) validateMapping(queue.packets.get(result.taskId)!, result);
@@ -90,6 +99,6 @@ export function sources(root: string, config: Project) {
   }
   const product = productSnapshot(root, config);
   const pending = product.pages.filter(p => !queue.pages.some(s => s.id === p.page.id)).map(p => p.page.id);
-  return { queue, tickets, snapshotId: String(snapshotId), product, pending, issues };
+  return { queue, tickets, assessed, snapshotId: String(snapshotId), product, pending, issues };
 }
 export type Sources = ReturnType<typeof sources>;

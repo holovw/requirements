@@ -328,10 +328,22 @@ test("pilot CLI maps US-201 with separate Bug evidence and reuses claims across 
   // A disappearing child must keep its own accepted evidence even after its group is replaced.
   const csv = join(root, "pilot/ado.csv");
   const original = readFileSync(csv, "utf8");
+  // Reverse logical records, preserving the embedded newline inside the acceptance criteria.
+  const [header, ...rows] = original.trimEnd().split(/\r?\n(?=\d+,)/);
+  writeFileSync(csv, [header, ...rows.reverse()].join("\n"));
+  cli("import");
+  assert.equal(cli("plan").action, "done");
+  assert.equal(cli("ado-diagnostics").workload.remaining, 0);
+  assert.deepEqual(cli("trace", "201").claims, trace.claims);
+  writeFileSync(csv, original);
+  cli("import");
+  assert.equal(cli("plan").action, "done");
   const initial = cli("ado-audit").snapshotId;
   const previous = cli("trace", "301");
   writeFileSync(csv, original.replace(/^301,.*(?:\r?\n|$)/m, ""));
-  assert.equal(cli("import").missingCount, 1);
+  const candidate = cli("ado-preflight");
+  assert.equal(candidate.status, "confirmation-required");
+  assert.equal(cli("import", "--confirm", candidate.confirmationId).missingCount, 1);
   assert.equal(cli("plan").missingCount, 1);
   const absent = cli("trace", "301");
   assert.equal(absent.status, "missing-from-export");
@@ -364,20 +376,15 @@ test("pilot CLI maps US-201 with separate Bug evidence and reuses claims across 
   writeFileSync(csv, original);
   assert.equal(cli("import").missingCount, 0);
   assert.equal(cli("plan").missingCount, 0);
-  assert.throws(() => execute(root, "pilot", "trace", "301"), /No current/);
+  assert.deepEqual(cli("trace", "301").claims, previous.claims);
+  assert.deepEqual(cli("trace", "301").rules, previous.rules);
 
   // Change a title and rerun the same mapping with a different concept label.
   writeFileSync(csv, original.replace("Session timeout", "Inactive session"));
   cli("import");
   const pending = cli("plan").tasks.filter((r: { status: string }) => r.status === "ready");
   assert.ok(pending.some((r: {id: string}) => r.id === "inspect-US-202"));
-  const fresh = cli("next");
-  assert.equal(fresh.taskId, "inspect-US-201");
-  const restored = { ...read(reassess.output), inputVersion: fresh.inputVersion };
-  restored.assessments.push({ ticketId: "301", reason: "Task", relevance: "functional", quality: "partial",
-    scopeNote: "Inherited", evidence: [{ field: "Title", quote: "Validate CSV upload" }], gaps: [], claims: [claims[2]] });
-  writeJson(join(root, fresh.output), restored);
-  cli("submit", fresh.taskId);
+  assert.ok(!pending.some((r: {id: string}) => r.id === "inspect-US-201"));
   const renamed = cli("next");
   assert.equal(renamed.taskId, "inspect-US-202");
   const timeout = claim("202", "session", "Session expires after 30 minutes of inactivity.");
@@ -387,13 +394,6 @@ test("pilot CLI maps US-201 with separate Bug evidence and reuses claims across 
       evidence: [{ field: "Title", quote: "Inactive session" }], gaps: [], claims: [timeout] }] });
   cli("submit", renamed.taskId);
   cli("batch");
-  const firstMap = cli("next");
-  assert.equal(firstMap.taskId, "map-US-201");
-  writeJson(join(root, firstMap.output), { taskId: firstMap.taskId, inputVersion: firstMap.inputVersion,
-    references: [firstMap.inputs[0].ref], summary: "Restore", questions: [],
-    mappings: claims.map(c => ({ claimId: c.id, status: "mapped", reason: "Import",
-      targets: [{kind: "node", nodeId: c.id.endsWith("history") ? "E-02" : "E-01"}] })) });
-  cli("submit", firstMap.taskId);
   const remap = cli("next");
   assert.equal(remap.taskId, "map-US-202");
   assert.equal(remap.previousTargets[0].nodeId, oldConcept.nodeId);

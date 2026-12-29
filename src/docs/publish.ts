@@ -36,9 +36,17 @@ function directory(path: string) {
   return Boolean(info);
 }
 
-export function documentation(root: string, config: Project, command: "build" | "audit") {
+export function documentation(root: string, config: Project, command: "build" | "audit", requireComplete = false) {
   const profile = config.profile;
-  const { files, ...stats } = render(sources(root, config), config);
+  const input = sources(root, config);
+  if (requireComplete) {
+    const { queue, pending, tickets } = input;
+    if (pending.length || !queue.pages.length || queue.records.size !== queue.results.size ||
+        [...tickets.values()].some(t => t.status === "included" && !input.assessed.has(t.id))) {
+      throw new Error("Incomplete automatic run. Check the queue before publication.");
+    }
+  }
+  const { files, ...stats } = render(input, config);
   const links = verifyLinks(files);
   const relative = "docs/" + profile;
   const summary = { profile, ...stats, documents: files.size, links,

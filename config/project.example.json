@@ -4,6 +4,7 @@
   "targetRelease": null,
   "adoUrlTemplate": null,
   "csvDelimiter": ",",
+  "adoFields": { "additionalEvidence": ["Assumptions"] },
   "repositories": {
     "frontend": null,
     "backend": null

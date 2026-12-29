@@ -7,7 +7,8 @@ import { mappingId, mappingInput, structuralPage, type MappingInput, type Struct
 import { buildIndexes, functionalPage } from "../product/model.ts";
 import { contextResolver, type Extra } from "./context.ts";
 import { currentProduct, readProduct } from "../product/discover.ts";
-import { writeJson } from "../files.ts";
+import { compareIds, extraTicket, normalizeContext, semanticHash, visibleContext, type Context } from "../ado/context.ts";
+import { compactJson, writeJson } from "../files.ts";
 import { activeImport, currentSnapshot } from "../ado/snapshot.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
@@ -43,6 +44,71 @@ export function productView(root: string, profile: Profile, pageId?: string) {
   const unresolved = analyses.flatMap(a => a.omitted.filter(o => o.status === "unresolved")
     .map(item => ({ pageId: a.pageId, ...item })));
   return { profile, stage: "code-observed", pending, unresolved, terms, ...buildIndexes(pages, []) };
+}
+
+export function taskFingerprint(root: string, profile: Profile) {
+  const definitionsByOperation = new Map<string, string>();
+  function definitionVersion(operation: Task["operation"]) {
+    if (!definitionsByOperation.has(operation)) {
+      const file = operation === "consolidate" || operation === "observe-page" || operation === "assess-ado" || operation === "map-requirements"
+        ? join(root, skillFiles[operation]) : undefined;
+      definitionsByOperation.set(operation, digest(JSON.stringify({
+        instruction: instructions[operation], schema: formatFor(operation),
+        skill: file && existsSync(file) ? read(file) : undefined,
+      })));
+    }
+    return definitionsByOperation.get(operation);
+  }
+
+  const fingerprint = (task: Task, inputs: unknown, dependencies: (string | undefined)[], extra: Pick<Extra, "ref" | "revision">[]) =>
+    digest(JSON.stringify({
+      profile, task, definition: definitionVersion(task.operation), inputs, dependencies,
+      extra: extra.length ? extra.map(e => [e.ref, e.revision]) : undefined,
+    }));
+  return Object.assign(fingerprint, { definitionVersion });
+}
+
+// Reuse a pre-5.4 draft or publication only if the historical byte hash and
+// today's normalized inputs (including extensions and contract) both agree.
+export function adoVersion(root: string, profile: Profile, state: State | undefined, previous: RecordState | undefined,
+    fingerprint: ReturnType<typeof taskFingerprint>, task: Task, revision: string,
+    extra: Pick<Extra, "ref" | "revision">[]) {
+  const ordered = extra.toSorted((a, b) => compareIds(a.ref, b.ref));
+  const current = fingerprint(task, [revision], [], ordered);
+  const migrated = state?.adoLegacy?.[current];
+  if (!state || previous?.inputVersion === current || state.adoResults?.[current]) return current;
+  if (!migrated && (!previous?.inputVersion || state.adoResults?.[previous.inputVersion])) return current;
+  const name = task.inputs[0]!;
+  const id = name.match(/\d+/)![0];
+  const snapshot = migrated ?? state.continuity?.tickets[id]?.assessedIn ?? activeImport(root, profile)?.snapshotId;
+  if (!snapshot) return current;
+  const base = join(root, "data", profile, "ado/snapshots", snapshot);
+  const path = join(base, "contexts", name);
+  if (!existsSync(path)) return current;
+  const data = read(path);
+  const legacy = [];
+  const normalized = [];
+  for (const key of previous?.extra ?? []) {
+    if (!/^[1-9]\d*$/.test(key)) return current;
+    const file = join(base, "context-items", key + ".json");
+    if (!existsSync(file)) return current;
+    const raw = read(file);
+    const ref = "ticket:" + key;
+    legacy.push({ ref, revision: digest(raw) });
+    normalized.push({ ref, revision: extraTicket(JSON.parse(raw)).revision });
+  }
+  const oldVersion = fingerprint(task, [digest(data)], [], legacy);
+  if (oldVersion !== previous?.inputVersion && !state.adoResults?.[oldVersion]) return current;
+  const oldRevision = semanticHash(normalizeContext(JSON.parse(data), id));
+  const equivalent = fingerprint(task, [oldRevision], [], normalized.sort((a, b) => compareIds(a.ref, b.ref)));
+  if (previous?.inputVersion === oldVersion) {
+    // Keep the original version for old drafts and immutable publications.
+    (state.adoLegacy ??= {})[equivalent] = snapshot;
+    if (previous.status === "completed" && previous.published) {
+      (state.adoResults ??= {})[oldVersion] = previous.published;
+    }
+  }
+  return equivalent === current ? oldVersion : current;
 }
 
 export function loadQueue(root: string, profile: Profile, planning: boolean) {
@@ -125,6 +191,12 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
       writeJson(join(root, path), packets.get(task.id)!);
       return [{ ref: "claims:" + task.dependsOn[0], path }];
     }
+    if (task.operation === "assess-ado") {
+      const name = task.inputs[0]!;
+      const path = `work/${profile}/${task.id}/${records.get(task.id)!.inputVersion}/contexts/${name}`;
+      writeJson(join(root, path), visibleContext(adoInputs.get(name)!), true);
+      return [{ ref: "input:" + name, path }];
+    }
     return [
       ...task.inputs.map(name => ({ ref: "input:" + name, path: sourcePath(name) })),
       ...task.dependsOn.map(id => {
@@ -136,7 +208,16 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
   }
 
   // Fingerprint each source once per invocation, even when several tasks share it.
+  const adoInputs = new Map<string, Context>();
   const sources = new Map<string, string>();
+  function adoSource(name: string) {
+    if (!adoInputs.has(name)) {
+      const path = join(root, sourcePath(name));
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return undefined;
+      adoInputs.set(name, normalizeContext(JSON.parse(read(path)), name.match(/\d+/)![0]));
+    }
+    return adoInputs.get(name);
+  }
   function sourceDigest(name: string) {
     const path = join(root, sourcePath(name));
     if (!sources.has(name)) {
@@ -146,31 +227,19 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
     return sources.get(name);
   }
 
-  const definitionsByOperation = new Map<string, string>();
-  function definitionVersion(operation: Task["operation"]) {
-    if (!definitionsByOperation.has(operation)) {
-      const file = operation === "consolidate" || operation === "observe-page" || operation === "assess-ado" || operation === "map-requirements"
-        ? join(root, skillFiles[operation]) : undefined;
-      definitionsByOperation.set(operation, digest(JSON.stringify({
-        instruction: instructions[operation], schema: formatFor(operation),
-        skill: file && existsSync(file) ? read(file) : undefined,
-      })));
-    }
-    return definitionsByOperation.get(operation);
-  }
-
+  const fingerprint = taskFingerprint(root, profile);
   function version(task: Task, extra: Extra[]) {
-    return digest(JSON.stringify({
-      profile, task, definition: definitionVersion(task.operation),
-      inputs: consolidation.get(task.id) ?? packets.get(task.id) ?? task.inputs.map(sourceDigest),
-      dependencies: packets.has(task.id) ? [] : task.dependsOn.map(id => records.get(id)?.published),
-      extra: extra.length ? extra.map(e => [e.ref, e.revision]) : undefined,
-    }));
+    if (task.operation === "assess-ado") {
+      const name = task.inputs[0]!;
+      return adoVersion(root, profile, state, prior.get(task.id), fingerprint, task, semanticHash(adoInputs.get(name)!), extra);
+    }
+    return fingerprint(task, consolidation.get(task.id) ?? packets.get(task.id) ?? task.inputs.map(sourceDigest),
+      packets.has(task.id) ? [] : task.dependsOn.map(id => records.get(id)?.published), extra);
   }
 
   function buildMapping(task: Task, keys: string[]) {
     const parent = byId.get(task.dependsOn[0]!)!;
-    const data = JSON.parse(read(join(root, sourcePath(parent.inputs[0]!))));
+    const data = adoInputs.get(parent.inputs[0]!)!;
     for (const ticket of data.tickets) releases.set(ticket.id, ticket.release);
     return mappingInput(results.get(parent.id)!, data, pages, keys);
   }
@@ -180,7 +249,7 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
     if (view && (task.operation !== "observe-page" ||
         (view.pageId && task.inputs[0] !== "page-" + view.pageId + ".json"))) return;
     const priorRecord = prior.get(task.id);
-    const unavailable = task.inputs.find(name => !sourceDigest(name));
+    const unavailable = task.inputs.find(name => task.operation === "assess-ado" ? !adoSource(name) : !sourceDigest(name));
     const blocked = task.dependsOn.some(id => !results.has(id));
     const keys = priorRecord?.extra ?? [];
     const retained: string[] = [];
@@ -219,6 +288,13 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
         }
       }
     }
+    if (task.operation === "assess-ado" && inputVersion && record.status === "ready") {
+      const saved = state.adoResults?.[inputVersion];
+      if (saved) {
+        record.published = saved;
+        record.status = "completed";
+      }
+    }
     // A dynamic task may vanish for a run. Keep its publication pointer even if
     // the bytes are missing, so a partial preview cannot replace verified docs.
     if (record.status === "ready" && inputVersion && (task.operation === "map-requirements" || task.operation === "consolidate")) {
@@ -249,6 +325,9 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
           throw new Error(`Invalid published result for ${task.id}`);
         }
         results.set(task.id, value);
+        if (value.assessments && record !== priorRecord) {
+          remember(index, value, record.published, snapshot?.split("/").at(-1));
+        }
         if (record !== priorRecord && (value.mappings || value.rules)) remember(index, value, record.published);
       }
     }
@@ -265,8 +344,10 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
         if (analysis) includePage(functionalPage(readProduct(root, profile, analysis.pageId), analysis), analysis.terms);
       }
     }
-    for (const parent of tasks) {
-      if (!results.get(parent.id)?.assessments?.some(a => a.claims.length)) continue;
+    // Stable aggregation order keeps downstream bundles independent of CSV row order.
+    const assessed = tasks.filter(task => results.get(task.id)?.assessments?.some(a => a.claims.length));
+    const rootId = (task: Task) => task.inputs[0]!.match(/\d+/)![0];
+    for (const parent of assessed.sort((a, b) => compareIds(rootId(a), rootId(b)))) {
       const task: Task = { id: mappingId(parent.id),
         operation: "map-requirements", inputs: [], dependsOn: [parent.id] };
       byId.set(task.id, task);
@@ -283,7 +364,10 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
     }
   }
   state.records = [...records.values()];
-  if (state.records.filter(r => r.status === "running").length > 1) {
+  const running = state.records.filter(r => r.status === "running");
+  if (running.length < 2) delete state.batch.bundle;
+  else if (state.batch.operation !== "assess-ado" || running.some(r =>
+    !state.batch.bundle?.includes(r.id) || !state.batch.started.includes(r.id) || byId.get(r.id)?.operation !== "assess-ado")) {
     throw new Error("Queue contains multiple active tasks");
   }
 
@@ -304,14 +388,25 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
     const task = byId.get(record.id)!;
     const folder = `work/${profile}/${task.id}/${record.inputVersion}`;
     mkdirSync(join(root, folder), { recursive: true });
-    const schema = folder + "/schema.json";
-    writeJson(join(root, schema), formatFor(task.operation));
+    const contractVersion = fingerprint.definitionVersion(task.operation)!;
+    const schema = `work/${profile}/schemas/${task.operation}-${contractVersion}.json`;
+    const schemaPath = join(root, schema);
+    const format = formatFor(task.operation);
+    if (!existsSync(schemaPath) || read(schemaPath) !== compactJson(format)) writeJson(schemaPath, format, true);
+    const extra = (extensions.get(task.id) ?? []).map(entry => {
+      if (task.operation !== "assess-ado") return entry;
+      const path = folder + "/context-items/" + entry.ref.slice("ticket:".length) + ".json";
+      const item = extraTicket(JSON.parse(read(join(root, entry.path))));
+      if (item.revision !== entry.revision) throw new Error("ADO extension changed");
+      writeJson(join(root, path), item.value, true);
+      return { ...entry, path };
+    });
     const targets = previousTargets(task);
     return {
       ...(targets.length ? { previousTargets: targets } : {}),
       operation: task.operation, taskId: task.id, inputVersion: record.inputVersion,
       instruction: instructions[task.operation], inputs: inputs(task),
-      extra: extensions.get(task.id) ?? [],
+      extra,
       schema, output: folder + "/result.json",
     };
   }
@@ -324,7 +419,10 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
       return Buffer.byteLength(JSON.stringify(mapping, null, 2)) + 1 +
         (targets.length ? Buffer.byteLength(JSON.stringify(targets, null, 2)) : 0);
     }
-    return context.estimate(task, inputs(task).map(input => input.path))
+    const base = task.operation === "assess-ado"
+      ? Buffer.byteLength(compactJson(visibleContext(adoInputs.get(task.inputs[0]!)!)))
+      : context.estimate(task, inputs(task).map(input => input.path));
+    return base
       + (extensions.get(record.id) ?? []).reduce((total, e) => total + e.bytes, 0);
   }
 
@@ -346,8 +444,10 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
     if (record.extra.includes(key)) return packet(record);
     const entry = context.resolve(task, key);
     if (!entry) throw new Error("Source not in this task's code index or ADO snapshot");
-    const base = JSON.parse(read(join(root, sourcePath(task.inputs[0]!))));
-    if (base.sources?.includes(key) || base.tickets?.some((t: { id: string }) => t.id === key)) {
+    const name = task.inputs[0]!;
+    const alreadyIncluded = task.operation === "assess-ado" ? adoInputs.get(name)!.tickets.some(t => t.id === key)
+      : JSON.parse(read(join(root, sourcePath(name)))).sources?.includes(key);
+    if (alreadyIncluded) {
       throw new Error("Source already in the base packet");
     }
     const extra = extensions.get(record.id)!;
@@ -377,6 +477,7 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
     writeJson(join(root, published(record.id, hash)), result);
     remember(index, result, hash, snapshot?.split("/").at(-1));
     record.published = hash;
+    if (result.assessments) (state.adoResults ??= {})[result.inputVersion] = hash;
     if (result.mappings || result.rules) {
       record.publishedVersion = result.inputVersion;
       if (!packets.get(record.id)?.hints.length) delete record.git;
@@ -390,5 +491,6 @@ function prepareQueue(root: string, profile: Profile, planning: boolean, view?: 
   const stabilize = (result: Result) => preserveIds(index, byId.get(result.taskId)!.operation, result, load);
   const retained = (id: string) => retainedTrace(index, id, load);
   const operation = (record: RecordState) => byId.get(record.id)!.operation;
-  return { state, records, results, missing, retained, stabilize, snapshot, packets, pages, revisions, consolidation, history, attach, save, packet, publish, extend, estimatedBytes, operation };
+  const assessmentContext = (record: RecordState) => adoInputs.get(byId.get(record.id)!.inputs[0]!)!;
+  return { assessmentContext, state, records, results, missing, retained, stabilize, snapshot, packets, pages, revisions, consolidation, history, attach, save, packet, publish, extend, estimatedBytes, operation };
 }

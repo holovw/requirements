@@ -373,14 +373,14 @@ test("local mapping uses only accepted structure and optional blind Git evidence
 
 test("documentation keeps pending, excluded, conflicting and absent IDs separate across profiles", async t => {
   const { root, put } = fixture(t);
-  const { importAdo } = await import("../src/ado/snapshot.ts");
+  const { importAdo, preflightAdo } = await import("../src/ado/snapshot.ts");
   cpSync(".github/skills", join(root, ".github/skills"), { recursive: true });
   const input = "input/ado/demo.csv";
   const csv = "ID,Work Item Type,Title\n1,Feature,[link](file.md)<b>\n2,Test Case,Other\n3,Task,A\n3,Task,B";
   put(input, csv + "\n4,Feature,Old");
   importAdo(root, local, [input]);
   put(input, csv);
-  const snapshot = importAdo(root, local, [input]);
+  const snapshot = importAdo(root, local, [input], preflightAdo(root, local, [input]).confirmationId);
   const product = await discover(root, local);
   execute(root, "local", "plan");
   put("docs/pilot/README.md", "Other profile");

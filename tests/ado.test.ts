@@ -1,3 +1,7 @@
+import { taskFingerprint } from "../src/orchestrator/queue.ts";
+import { hash } from "../src/product/model.ts";
+import { formatFor } from "../src/orchestrator/contracts.ts";
+import { diagnoseAdo } from "../src/ado/diagnostics.ts";
 import { writeJson } from "../src/files.ts";
 import { execFileSync } from "node:child_process";
 import { strict as assert } from "node:assert";
@@ -5,9 +9,9 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
-import { importAdo, readArtifact } from "../src/ado/snapshot.ts";
+import { importAdo, ImportStopped, preflightAdo, readArtifact } from "../src/ado/snapshot.ts";
 import { markdown } from "../src/ado/markdown.ts";
-import { loadProject, type Project } from "../src/config.ts";
+import { loadProject, projectSchema, type Project } from "../src/config.ts";
 import { execute } from "../src/orchestrator/controller.ts";
 
 const local: Project = {
@@ -22,8 +26,8 @@ function fixture(t: TestContext) {
   mkdirSync(join(root, dir), { recursive: true });
   const write = (text: string | Buffer, file = "export.csv") => writeFileSync(join(root, dir, file), text);
   const read = (path: string) => JSON.parse(readFileSync(join(root, path), "utf8"));
-  const run = (config = local, files = [dir]) => {
-    const result = importAdo(root, config, files);
+  const run = (config = local, files = [dir], confirmation?: string) => {
+    const result = importAdo(root, config, files, confirmation);
     return {
       ...result,
       ticket: (id: string) => read(result.path + "/tickets/" + id + ".json"),
@@ -190,6 +194,7 @@ test("only the relevant analysis skill changes a ticket draft's version", t => {
   const after = execute(root, "local", "next");
   assert.ok("taskId" in after);
   assert.notEqual(after.inputVersion, before.inputVersion);
+  assert.notEqual(after.schema, before.schema);
 });
 
 test("related IDs and incoming related bugs remain distinct from textual mentions", t => {
@@ -276,6 +281,10 @@ test("label all ADO targets with authentic evidence and track only requested con
   const packet = execute(root, "local", "extend", task.taskId, "3");
   assert.ok("taskId" in packet);
   assert.notEqual(task.inputVersion, packet.inputVersion);
+  const extended = readFileSync(join(root, packet.extra[0]!.path));
+  assert.equal(extended.length, packet.extra[0]!.bytes);
+  assert.equal(JSON.parse(extended.toString()).fragments[0].text, "Context");
+  assert.equal(packet.schema, task.schema);
   assert.deepEqual(execute(root, "local", "resume"), packet);
   const draft = {
     taskId: packet.taskId, inputVersion: packet.inputVersion, summary: "Inspect Story",
@@ -293,7 +302,11 @@ test("label all ADO targets with authentic evidence and track only requested con
   draft.assessments[1]!.evidence = [{ field: "Title", quote: "Detail" }];
   writeJson(join(root, packet.output), draft);
   execute(root, "local", "submit", packet.taskId);
+  assert.equal(diagnoseAdo(root, local, []).workload.reusable, 1);
   write(base + "Changed");
+  const forecast = diagnoseAdo(root, local, ["input/ado/export"]);
+  assert.equal(forecast.workload.changed, 2);
+  assert.equal(diagnoseAdo(root, local, []).workload.reusable, 1);
   run();
   const rerun = execute(root, "local", "next");
   assert.ok("taskId" in rerun);
@@ -302,7 +315,7 @@ test("label all ADO targets with authentic evidence and track only requested con
 });
 
 test("missing tickets survive repeated exports and cached transitions without changing the source audit", t => {
-  const { root, write, run } = fixture(t);
+  const { root, write, run, dir } = fixture(t);
   const one = "1;User Story;Existing;;1;First";
   const two = "2;Task;Detail;1;;Second";
   write(headers + one);
@@ -310,7 +323,9 @@ test("missing tickets survive repeated exports and cached transitions without ch
   write(headers + one + "\n" + two);
   const full = run();
   write(headers + one);
-  const missing = run();
+  assert.throws(() => run(), ImportStopped);
+  assert.equal(readArtifact(root, "local").snapshotId, full.snapshotId);
+  const missing = run(local, [dir], preflightAdo(root, local, [dir]).confirmationId);
   assert.equal(missing.reused, true);
   assert.equal(missing.missingCount, 1);
   assert.deepEqual(missing.audit.missing, [{ id: "2", status: "missing-from-export", lastSeen: full.snapshotId }]);
@@ -325,4 +340,332 @@ test("missing tickets survive repeated exports and cached transitions without ch
   assert.deepEqual(run().audit.missing, []);
   const status = execute(root, "local", "plan");
   assert.ok("missingCount" in status && status.missingCount === 0);
+});
+
+test("diagnostics measures generated contexts without activating a candidate or exposing cell values", t => {
+  const { root, dir, write, run } = fixture(t);
+  write(headers + "1;Feature;Private title;;;Secret\n2;User Story;Story;1;;\n3;Task;Child;2;;");
+  write("ID;Work Item Type;Title;Assumptions\n4;Task;Other;Private note", "other.csv");
+  const report = diagnoseAdo(root, local, [dir]);
+  assert.deepEqual(diagnoseAdo(root, local, [dir]), report);
+  assert.deepEqual(readdirSync(root), ["input"]);
+  assert.doesNotMatch(JSON.stringify(report), /Private|Secret|export.csv/);
+  assert.equal(report.comparison.activeSnapshotId, null);
+  assert.equal(report.comparison.missingCount, 0);
+  assert.equal(report.workload.newTasks, 3);
+  assert.deepEqual(report.columns.find(c => c.field === "Assumptions"), { field: "Assumptions", present: 1, filled: 1 });
+  assert.deepEqual(report.groups, { total: 3, targets: 4, bySize: { 1: 2, 2: 1 },
+    withoutTargetFragments: 1, withoutAnyFragments: 0 });
+  assert.equal(report.context.repeatedTickets, 1);
+  const snapshot = run();
+  assert.equal(snapshot.snapshotId, report.snapshotId);
+  const folder = join(root, snapshot.path, "contexts");
+  const sizes = readdirSync(folder).map(f => readFileSync(join(folder, f)).length);
+  assert.equal(report.context.snapshotBytes, sizes.reduce((n, size) => n + size, 0));
+  assert.ok(report.context.bytes < report.context.snapshotBytes);
+  assert.equal(report.context.savedBytes, report.context.snapshotBytes - report.context.bytes);
+  assert.ok(report.context.maxBytes < Math.max(...sizes));
+  writeJson(join(root, "config/tasks.local.json"), []);
+  assert.deepEqual(diagnoseAdo(root, local, []).workload, { mode: "manual" });
+});
+
+test("diagnostics separates inherited, new and returned IDs and preserves active queue", t => {
+  const { root, dir, write, run } = fixture(t);
+  const source = (ids: number[]) => write(headers + ids.map(n => n + ";Task;Task;;;").join("\n"));
+  source([1, 2, 3, 4]);
+  const first = run();
+  source([3, 4]);
+  const second = run(local, [dir], preflightAdo(root, local, [dir]).confirmationId);
+  execute(root, "local", "plan");
+  const packet = execute(root, "local", "next");
+  const pointer = join(root, "data/local/ado/current.json");
+  const queue = join(root, "state/local/queue.json");
+  const before = [pointer, queue].map(p => readFileSync(p, "utf8"));
+  source([2, 4, 5]);
+  const { comparison } = diagnoseAdo(root, local, [dir]);
+  assert.deepEqual(comparison, {
+    activeSnapshotId: second.snapshotId, previousTickets: 2, common: 1, added: 1, returned: 1,
+    missingCount: 2, newlyMissing: 1, inherited: 1,
+    missingByType: { Task: 2 }, missingByLastSeen: { [first.snapshotId]: 1, [second.snapshotId]: 1 },
+  });
+  assert.equal(diagnoseAdo(root, local, []).comparison.inherited, 2);
+  assert.deepEqual([pointer, queue].map(p => readFileSync(p, "utf8")), before);
+  assert.deepEqual(execute(root, "local", "resume"), packet);
+  assert.equal(run(local, [dir], preflightAdo(root, local, [dir]).confirmationId).missingCount, comparison.missingCount);
+});
+
+test("diagnostics CLI reads the active raw copy and rejects corruption", t => {
+  const { root, dir, write, run } = fixture(t);
+  write(headers + "1;Task;Private title;;;");
+  const snapshot = run();
+  writeJson(join(root, "config/project.local.json"), local);
+  write("invalid");
+  const cli = () => execFileSync(process.execPath, [resolve("src/cli.ts"), "ado-diagnostics", "local"],
+    { cwd: root, encoding: "utf8", stdio: "pipe" });
+  assert.equal(JSON.parse(cli()).snapshotId, snapshot.snapshotId);
+  writeFileSync(join(root, snapshot.path, "raw", dir, "export.csv"), "invalid");
+  assert.throws(cli, /integrity/);
+});
+
+test("preflight binds confirmation to the candidate, configuration and active snapshot", t => {
+  const { root, write, dir, run } = fixture(t);
+  const item = "1;User Story;Story;;;Text";
+  const full = headers + item + "\n2;Task;Child;1;;Details";
+  write(full);
+  const inspect = () => preflightAdo(root, local, [dir]);
+  assert.equal(inspect().status, "ready-with-warnings");
+  assert.deepEqual(readdirSync(root), ["input"]);
+  const initial = run();
+  execute(root, "local", "plan");
+  const packet = execute(root, "local", "next");
+  const queue = join(root, "state/local/queue.json");
+  const state = readFileSync(queue);
+  write(headers + item);
+  const report = inspect();
+  assert.equal(report.status, "confirmation-required");
+  assert.equal(report.newlyMissing, 1);
+  assert.ok(report.confirmationId);
+  assert.deepEqual(inspect(), report);
+  assert.throws(() => run(), (error: unknown) => error instanceof ImportStopped &&
+    error.report.confirmationId === report.confirmationId);
+  assert.deepEqual(readFileSync(queue), state);
+  assert.deepEqual(execute(root, "local", "resume"), packet);
+  assert.equal(readArtifact(root, "local").snapshotId, initial.snapshotId);
+  const approve = () => run(local, [dir], report.confirmationId);
+  assert.throws(() => run({ ...local, targetRelease: "2" }, [dir], report.confirmationId), /Stale/);
+  write(headers + item + " changed");
+  assert.throws(approve, /Stale/);
+  write(full + "\n3;Bug;New;;;");
+  const updated = run();
+  write(headers + item);
+  assert.throws(approve, /Stale/);
+  assert.equal(readArtifact(root, "local").snapshotId, updated.snapshotId);
+  const accepted = run(local, [dir], inspect().confirmationId);
+  assert.equal(accepted.confirmed, true);
+  assert.equal(accepted.missingCount, 2);
+  assert.equal(accepted.reused, true);
+  assert.equal(inspect().newlyMissing, 0);
+  assert.equal(run().missingCount, 2);
+});
+
+test("field loss and status regression require confirmation even with unchanged ID count", t => {
+  const { root, write, dir, run } = fixture(t);
+  const inspect = () => preflightAdo(root, local, [dir]);
+  write(headers + "1;User Story;Story;;;Text\n2;Task;Child;;;");
+  const initial = run();
+  write(headers + "1;User Story;Story;;;\n2;Task;Child;;;");
+  assert.deepEqual(inspect().lostFields, ["Description"]);
+  assert.throws(() => run(), ImportStopped);
+  write(headers + "1;User Story;Story;;;Text\n2;Test Case;Child;;;");
+  assert.equal(inspect().noLongerIncluded, 1);
+  assert.throws(() => run(), ImportStopped);
+  write(headers + "1;Test Case;Other;;;");
+  assert.equal(inspect().status, "blocked");
+  assert.throws(() => run(local, [dir], "a".repeat(64)), ImportStopped);
+  assert.equal(readArtifact(root, "local").snapshotId, initial.snapshotId);
+});
+
+test("cached candidate must match every generated artifact before confirmation", t => {
+  const { root, write, dir, run } = fixture(t);
+  write(headers + "1;Task;One;;;\n2;Task;Two;;;");
+  const full = run();
+  write(headers + "1;Task;One;;;");
+  assert.throws(() => run(), ImportStopped);
+  const { snapshotId, confirmationId } = preflightAdo(root, local, [dir]);
+  for (const name of ["manifest.json", "tasks.json", "audit.json", "tickets/1.json",
+    "context-items/1.json", "contexts/group-1.json"]) {
+    const file = join(root, "data/local/ado/snapshots", snapshotId, name);
+    const original = readFileSync(file);
+    writeFileSync(file, "{}");
+    assert.throws(() => run(local, [dir], confirmationId), /integrity/);
+    assert.equal(readArtifact(root, "local").snapshotId, full.snapshotId);
+    writeFileSync(file, original);
+  }
+});
+
+test("additional evidence configuration rejects duplicate, reserved and release fields", () => {
+  for (const additionalEvidence of [[" "], ["Note", " Note "], ["Title"], ["Description"], ["Build"], ["Parent"]]) {
+    assert.equal(projectSchema.safeParse({ ...local, adoFields: { additionalEvidence } }).success, false);
+  }
+  assert.equal(projectSchema.safeParse({ ...local, adoFields: { additionalEvidence: ["Assumptions", "Details"] } }).success, true);
+});
+
+test("Assumptions retains raw provenance and normalized quotes only for the target ID", t => {
+  const { root, write, run } = fixture(t);
+  const html = "<p>Only after approval.</p>";
+  write("ID;Work Item Type;Title;Assumptions;Other;Build\n1;User Story;Main;" + html +
+    ";Hidden value;1\n2;User Story;Other;Different text;;1");
+  const imported = run();
+  assert.deepEqual(imported.unknownColumns, [{ field: "Other", present: 2, filled: 1 }]);
+  assert.deepEqual(imported.ticket("1").sources[0].rawFields.Assumptions, html);
+  const context = readArtifact(root, "local", "1");
+  assert.doesNotMatch(JSON.stringify(context), /Hidden value/);
+  assert.deepEqual(context.tickets[0].fragments,
+    [{ field: "Assumptions", id: "1/Assumptions", text: "Only after approval." }]);
+  execute(root, "local", "plan");
+  const packet = execute(root, "local", "next");
+  assert.ok("taskId" in packet);
+  const draft = (fragmentId: string, quote: string) => writeJson(join(root, packet.output), {
+    taskId: packet.taskId, inputVersion: packet.inputVersion, references: packet.inputs.map(i => i.ref),
+    summary: "Approval condition", questions: [], assessments: [{
+      ticketId: "1", relevance: "functional", quality: "partial", reason: "Approval condition",
+      evidence: [{ field: "Assumptions", quote: "Only after approval." }], gaps: ["Confirm assumption"],
+      claims: [{ id: "C-1-approval", fragmentId, quote, statement: "Assumes approval.", kind: "requirement",
+        conditions: ["After approval"], exceptions: [] }],
+    }],
+  });
+  draft("2/Assumptions", "Different text");
+  assert.throws(() => execute(root, "local", "submit", packet.taskId), /Unsupported claim quote/);
+  draft("1/Assumptions", "Only after approval.");
+  execute(root, "local", "submit", packet.taskId);
+  const trace = execute(root, "local", "trace", "1");
+  assert.ok("claims" in trace);
+  assert.equal(trace.claims[0]?.fragmentId, "1/Assumptions");
+  assert.equal(trace.claims[0]?.quote, "Only after approval.");
+});
+
+test("additional evidence changes only affected versions and snapshot diagnostics use the imported settings", t => {
+  const { root, dir, write, run } = fixture(t);
+  const csv = (value: string) => "ID;Work Item Type;Title;Build;Extra / Notes;Empty;Tags;Unknown\n" +
+    "1;User Story;One;1;" + value + ";;tag;Private\n2;User Story;Two;1;;;;";
+  write(csv("First note"));
+  const first = run();
+  execute(root, "local", "plan");
+  for (const ticketId of ["1", "2"]) {
+    const task = execute(root, "local", "next");
+    assert.ok("taskId" in task);
+    const title = ticketId === "1" ? "One" : "Two";
+    writeJson(join(root, task.output), {
+      taskId: task.taskId, inputVersion: task.inputVersion, references: task.inputs.map(i => i.ref),
+      summary: title, questions: [], assessments: [{ ticketId, relevance: "context", quality: "partial",
+        reason: title, claims: [], gaps: [], evidence: [{ field: "Title", quote: title }] }],
+    });
+    execute(root, "local", "submit", task.taskId);
+  }
+  const config = (...additionalEvidence: string[]) => ({ ...local, adoFields: { additionalEvidence } });
+  const empty = config("Missing", "Empty");
+  assert.equal(diagnoseAdo(root, empty, [dir]).workload.reusable, 2);
+  assert.notEqual(run(empty).snapshotId, first.snapshotId);
+  const current = config("Empty", "Extra / Notes", "Missing");
+  const report = preflightAdo(root, current, [dir]);
+  assert.deepEqual(report.evidenceColumns, [
+    { field: "Assumptions", present: 0, filled: 0 }, { field: "Empty", present: 2, filled: 0 },
+    { field: "Extra / Notes", present: 2, filled: 1 }, { field: "Missing", present: 0, filled: 0 },
+  ]);
+  assert.deepEqual(report.unknownColumns, [{ field: "Unknown", present: 2, filled: 1 }]);
+  assert.doesNotMatch(JSON.stringify(report), /Private|First note/);
+  assert.equal(report.issueCounts["missing-evidence-column"], 1);
+  const candidate = diagnoseAdo(root, current, [dir]);
+  assert.equal(candidate.workload.reusable, 1);
+  assert.equal(candidate.workload.changed, 1);
+  const added = run(current);
+  assert.equal(added.ticket("1").fragments[0].id, "1/Extra%20%2F%20Notes");
+  assert.equal(run(config("Missing", "Extra / Notes", "Empty")).reused, true);
+  assert.deepEqual(diagnoseAdo(root, local, []).unknownColumns, report.unknownColumns);
+  const plan = execute(root, "local", "plan");
+  assert.ok("completed" in plan && plan.completed === 1);
+  const packet = execute(root, "local", "next");
+  assert.ok("taskId" in packet && packet.taskId === "inspect-US-1");
+  write(csv("Second note"));
+  assert.equal(diagnoseAdo(root, current, [dir]).workload.changed, 1);
+  assert.deepEqual(preflightAdo(root, empty, [dir]).lostFields, ["Extra / Notes"]);
+  assert.throws(() => run(empty), ImportStopped);
+  assert.equal(readArtifact(root, "local").snapshotId, added.snapshotId);
+});
+
+test("compact packets share the contract and preserve evidence, hierarchy and exact byte budgets", t => {
+  const { root, write, run } = fixture(t);
+  const rows = [
+    "12;User Story;Root;11;1;First  line #21",
+    "14;Task;B;12;;B", "13;Task;A;12;;A", "11;Feature;Feature;10;;Feature",
+    "10;Epic;Epic;;;Epic", "21;Task;Linked;;;Linked",
+  ];
+  write(headers + rows.join("\n"));
+  const snapshot = run();
+  const status = execute(root, "local", "plan");
+  const task = execute(root, "local", "next");
+  assert.ok("taskId" in task && "nextBytes" in status);
+  const raw = readFileSync(join(root, task.inputs[0]!.path), "utf8");
+  assert.equal(status.nextBytes, Buffer.byteLength(raw));
+  assert.ok(status.nextBytes < readFileSync(join(root, snapshot.path, "contexts/story-12.json")).length);
+  const data = JSON.parse(raw);
+  assert.deepEqual(data.parentChain, ["11", "10"]);
+  assert.deepEqual(data.targetIds, ["12", "13", "14"]);
+  assert.deepEqual(data.children, ["13", "14"]);
+  assert.deepEqual(data.mentions, ["21"]);
+  assert.equal(data.tickets[0].fragments[0].text, "First  line #21");
+  assert.equal(data.tickets[0].reason, undefined);
+  assert.equal(data.related, undefined);
+  assert.equal(data.tickets.find((t: { id: string }) => t.id === "14").release.inferredValue, "1");
+  const full = join(root, snapshot.path, "contexts/story-12.json");
+  const source = JSON.parse(readFileSync(full, "utf8"));
+  writeFileSync(full, JSON.stringify(Object.fromEntries(Object.entries(source).reverse())));
+  assert.deepEqual(execute(root, "local", "resume"), task);
+  writeJson(full, source);
+  write(headers + rows.toReversed().join("\n"));
+  run();
+  assert.deepEqual(execute(root, "local", "resume"), task);
+  assert.equal(readFileSync(join(root, task.inputs[0]!.path), "utf8"), raw);
+  const schema = join(root, task.schema);
+  writeFileSync(schema, "{}");
+  execute(root, "local", "resume");
+  assert.deepEqual(JSON.parse(readFileSync(schema, "utf8")), formatFor("assess-ado"));
+  writeJson(join(root, task.output), {
+    taskId: task.taskId, inputVersion: task.inputVersion, references: task.inputs.map(i => i.ref),
+    summary: "Review", questions: [], assessments: data.targetIds.map((id: string) => ({
+      ticketId: id, relevance: "context", quality: "partial", reason: "Review", scopeNote: "Release",
+      claims: [], gaps: [], evidence: [{ field: "Title", quote: data.tickets.find((t: {id: string}) => t.id === id).title }],
+    })),
+  });
+  execute(root, "local", "submit", task.taskId);
+  const next = execute(root, "local", "next");
+  assert.ok("schema" in next);
+  assert.equal(next.schema, task.schema);
+  write(headers + rows.join("\n").replace("First  line", "First line"));
+  run();
+  const changed = execute(root, "local", "plan");
+  assert.ok("tasks" in changed && changed.tasks.some(t => t.id === task.taskId && t.outdated));
+});
+
+test("old byte-based assessment survives reordered input only with a matching contract and evidence", t => {
+  const { root, write, run, dir } = fixture(t);
+  const rows = ["1;User Story;One;;1;One", "3;Task;Three;1;;Three", "2;Task;Two;1;;Two"];
+  write(headers + rows.join("\n"));
+  const snapshot = run();
+  execute(root, "local", "plan");
+  const path = join(root, "state/local/queue.json");
+  const state = JSON.parse(readFileSync(path, "utf8"));
+  const task = JSON.parse(readFileSync(join(root, snapshot.path, "tasks.json"), "utf8"))[0];
+  const bytes = readFileSync(join(root, snapshot.path, "contexts/story-1.json"), "utf8");
+  const inputVersion = taskFingerprint(root, "local")(task, [hash(bytes)], [], []);
+  const result = {
+    taskId: task.id, inputVersion, summary: "Legacy", references: ["input:story-1.json"], questions: [],
+    assessments: JSON.parse(bytes).tickets.map((t: {id: string; title: string}) => ({
+      ticketId: t.id, relevance: "context", quality: "partial", reason: "Review", scopeNote: "Release",
+      claims: [], gaps: [], evidence: [{ field: "Title", quote: t.title }],
+    })),
+  };
+  const published = hash(JSON.stringify(result, null, 2) + "\n");
+  writeJson(join(root, "data/local/results", task.id, published + ".json"), result);
+  Object.assign(state.records[0], { status: "completed", inputVersion, published });
+  state.continuity.tickets["1"] = { assessedIn: snapshot.snapshotId, assessment: { taskId: task.id, digest: published }, rules: [] };
+  writeJson(path, state);
+  write(headers + rows.toReversed().join("\n"));
+  assert.equal(diagnoseAdo(root, local, [dir]).workload.reusable, 1);
+  run();
+  const plan = execute(root, "local", "plan");
+  assert.ok("action" in plan && plan.action === "done");
+  write(headers + rows.join("\n").replace("One;;", "Changed;;"));
+  assert.equal(diagnoseAdo(root, local, [dir]).workload.changed, 1);
+  run();
+  execute(root, "local", "plan");
+  write(headers + rows.join("\n"));
+  assert.equal(diagnoseAdo(root, local, [dir]).workload.reusable, 1);
+  run();
+  const restored = execute(root, "local", "plan");
+  assert.ok("action" in restored && restored.action === "done");
+  writeFileSync(join(root, "data/local/results", task.id, published + ".json"), "{}");
+  assert.equal(diagnoseAdo(root, local, [dir]).workload.damaged, 1);
+  const damaged = execute(root, "local", "plan");
+  assert.ok("tasks" in damaged && damaged.tasks[0]?.outdated);
 });

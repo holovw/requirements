@@ -1,0 +1,13 @@
+[
+  ["101","User Story","Allow guest export","900"],
+  ["102","User Story","Block guest import","900"],
+  ["103","User Story","Review access?","900"],
+  ["104","User Story","Show inactive rows","900"],
+  ["105","User Story","Hide archived rows","900"],
+  ["106","User Story","Export again?","900"],
+  ["107","User Story","Keep empty rows","900"],
+  ["108","User Story","Remove duplicate rows","900"],
+  ["109","User Story","Fix it","900"],
+  ["110","User Story","Disable guest printing","900"],
+  ["900","Feature","Workspace access and data visibility",""]
+]

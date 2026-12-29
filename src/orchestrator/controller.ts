@@ -8,7 +8,7 @@ import { validateAnalysis } from "../product/model.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Profile } from "../config.ts";
-import { batchBytes, batchLimit, newBatch, schemaFor, type Task, type Result } from "./contracts.ts";
+import { batchBytes, batchLimit, newBatch, schemaFor, type Task, type Result, type RecordState } from "./contracts.ts";
 import { loadQueue } from "./queue.ts";
 
 export const commands = ["plan", "status", "next", "resume", "submit", "review", "retry", "batch", "extend", "mapping-pages", "trace", "git-lookup", "git-attach", "node-trace", "decide", "decisions"] as const;
@@ -44,10 +44,23 @@ function validateDraft(file: string, id: string, version: string, refs: string[]
   return result;
 }
 
+export function claimTask(queue: ReturnType<typeof loadQueue>, ready: RecordState, nextBytes: number) {
+  const packet = queue.packet(ready);
+  if (packet.operation === "assess-ado" || packet.operation === "observe-page" || packet.operation === "map-requirements" || packet.operation === "consolidate") {
+    queue.state.batch.operation = packet.operation;
+  }
+  ready.status = "running";
+  queue.state.batch.started.push(ready.id);
+  queue.state.batch.bytes += nextBytes;
+  queue.save();
+  return packet;
+}
+
 export function execute(root: string, profile: Profile, command: Command, id?: string, key?: string, project?: Project) {
   const queue = loadQueue(root, profile, command === "plan");
   const { state, records, results } = queue;
-  const active = state.records.find(r => r.status === "running");
+  const running = state.records.filter(r => r.status === "running");
+  const active = command === "submit" || command === "extend" ? running.find(r => r.id === id) : running[0];
   const ready = state.records.find(r => r.status === "ready");
   const nextBytes = ready && !active ? queue.estimatedBytes(ready) : 0;
   const nextOperation = ready ? queue.operation(ready) : undefined;
@@ -143,15 +156,7 @@ export function execute(root: string, profile: Profile, command: Command, id?: s
     case "resume": {
       if (active) return queue.packet(active);
       if (command === "resume" || !ready || boundary()) return status();
-      const packet = queue.packet(ready);
-      if (packet.operation === "assess-ado" || packet.operation === "observe-page" || packet.operation === "map-requirements" || packet.operation === "consolidate") {
-        state.batch.operation = packet.operation;
-      }
-      ready.status = "running";
-      state.batch.started.push(ready.id);
-      state.batch.bytes += nextBytes;
-      queue.save();
-      return packet;
+      return claimTask(queue, ready, nextBytes);
     }
     case "extend": {
       if (!active || id !== active.id || !key) throw new Error("Expected active task ID and source key");

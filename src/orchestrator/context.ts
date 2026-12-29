@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { hash } from "../product/model.ts";
+import { extraTicket } from "../ado/context.ts";
+import { compactJson } from "../files.ts";
 import type { Task } from "./contracts.ts";
 
 type Source = { revision: string; lines: number; bytes: number };
@@ -24,8 +25,8 @@ export function contextResolver(root: string, product?: string, snapshot?: strin
     if (task.operation === "assess-ado" && snapshot && /^[1-9]\d*$/.test(key)) {
       const path = snapshot + "/context-items/" + key + ".json";
       if (!existsSync(join(root, path))) return;
-      const data = readFileSync(join(root, path), "utf8");
-      return { ref: "ticket:" + key, path, revision: hash(data), bytes: Buffer.byteLength(data) };
+      const { revision, value } = extraTicket(JSON.parse(readFileSync(join(root, path), "utf8")));
+      return { ref: "ticket:" + key, path, revision, bytes: Buffer.byteLength(compactJson(value)) };
     }
   }
   function estimate(task: Task, paths: string[]) {

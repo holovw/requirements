@@ -9,11 +9,11 @@ const files = [
     .map(name => ".github/skills/" + name + "/SKILL.md"),
   ...[
     "cli", "config", "files",
-    "ado/assessment", "ado/csv", "ado/markdown", "ado/snapshot", "ado/tickets",
+    "ado/assessment", "ado/context", "ado/csv", "ado/diagnostics", "ado/fields", "ado/markdown", "ado/snapshot", "ado/tickets",
     "docs/markdown", "docs/model", "docs/pages", "docs/publish", "docs/render", "docs/source",
     "orchestrator/aspects", "orchestrator/consolidation", "orchestrator/context", "orchestrator/continuity",
     "orchestrator/contracts", "orchestrator/controller", "orchestrator/decisions", "orchestrator/git",
-    "orchestrator/mapping", "orchestrator/queue", "product/backend", "product/discover",
+    "orchestrator/bundle", "orchestrator/run", "orchestrator/mapping", "orchestrator/queue", "product/backend", "product/discover",
     "product/frontend", "product/model",
   ].map(name => "src/" + name + ".ts"),
 ];

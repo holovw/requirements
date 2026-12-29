@@ -1,9 +1,9 @@
 import type { Project } from "../config.ts";
 import type { Issue, RawRow } from "./csv.ts";
+import { evidenceFields } from "./fields.ts";
 import { markdown, mentions } from "./markdown.ts";
 
 const supported = new Set(["Epic", "Feature", "User Story", "Task", "Bug"]);
-const richFields = ["Description", "Acceptance Criteria", "Repro Steps", "System Info", "Resolution", "History"];
 type Release = {
   explicitValue: string | null;
   inferredValue: string | null;
@@ -19,7 +19,7 @@ export type Ticket = {
   children: string[]; related: string[]; relatedBy: string[]; mentions: string[]; mentionedBy: string[];
 };
 
-function makeTicket(id: string, sources: RawRow[], config: Project, issues: Issue[]): Ticket {
+function makeTicket(id: string, sources: RawRow[], config: Project, issues: Issue[], richFields: string[]): Ticket {
   const report = (code: string, detail?: string) => issues.push({ code, ticketId: id, ...(detail && { detail }) });
   const versions = new Set(sources.map(row => JSON.stringify(Object.entries(row.rawFields).sort())));
   const conflict = versions.size > 1;
@@ -60,6 +60,7 @@ function makeTicket(id: string, sources: RawRow[], config: Project, issues: Issu
     if (!parent && type !== "Epic") report("no-parent");
     if (!explicitValue && type === "User Story") report("unknown-story-release", release.fieldStatus);
     for (const name of richFields) {
+      if (!Object.hasOwn(fields, name)) continue;
       const raw = fields[name];
       if (!raw) continue;
       const text = markdown(raw);
@@ -105,14 +106,15 @@ function findCycles(tickets: Map<string, Ticket>, issues: Issue[]) {
   return cyclic;
 }
 
-export function indexTickets(rows: RawRow[], config: Project, issues: Issue[]) {
+export function indexTickets(rows: RawRow[], config: Project, issues: Issue[], legacy = false) {
+  const richFields = evidenceFields(config, legacy);
   const tickets = new Map<string, Ticket>();
   for (const [id, sources] of Map.groupBy(rows, r => r.rawFields.ID!.trim())) {
     if (!/^[1-9]\d*$/.test(id)) {
       for (const { file, row } of sources) issues.push({ code: "invalid-id", file, row });
       continue;
     }
-    tickets.set(id, makeTicket(id, sources, config, issues));
+    tickets.set(id, makeTicket(id, sources, config, issues, richFields));
   }
   const cyclic = findCycles(tickets, issues);
   for (const ticket of tickets.values()) {
